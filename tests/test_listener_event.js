@@ -270,6 +270,8 @@ listenerData.textContent = JSON.stringify({
   booths: [
     { id: 'floor_1', room_id: 1, language_code: 'floor', language_name: 'Floor Audio', whep_url: 'http://mtx/floor/whep', audio_delay_ms: 0 },
     { id: 2, room_id: 1, language_code: 'es', language_name: 'Spanish', whep_url: 'http://mtx/es/whep', audio_delay_ms: 0 },
+    { id: 3, room_id: 2, language_code: 'de', language_name: 'German', whep_url: 'http://mtx/de/whep',
+      translation_enabled: true, translation_languages: [{ code: 'fr', name: 'French', tts_enabled: true }] },
     {
       id: 'floor_2',
       room_id: 2,
@@ -451,9 +453,9 @@ function ttsFrame(header, withAudio) {
   return frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.length);
 }
 
-// The floor pipeline sends each final sentence on the captions feed and then
+// The caption pipeline sends each final sentence on the captions feed and then
 // as two TTS bundles: text-ready (audio pending) and audio-ready.
-function sendFloorSegment(seq, segmentId, text, translation, stage) {
+function sendCaptionSegment(seq, segmentId, text, translation, stage) {
   const header = { seq, segment_id: segmentId, caption: text, translation, error: null };
   if (stage === 'caption') {
     captionsSocket().onmessage({
@@ -623,20 +625,20 @@ async function run() {
   assert(Boolean(ttsSocket()) && ttsSocket().url.endsWith('/ws/tts/2/fr/demo-2-floor'), 'French speech opens the room TTS feed');
 
   // Before the restart: sentence 1 plays; sentence 2's audio is still being synthesized.
-  for (const stage of ['caption', 'text', 'audio']) sendFloorSegment(1, 'before-1', 'Before 1', 'Avant 1', stage);
-  for (const stage of ['caption', 'text']) sendFloorSegment(2, 'before-2', 'Before 2', 'Avant 2', stage);
+  for (const stage of ['caption', 'text', 'audio']) sendCaptionSegment(1, 'before-1', 'Before 1', 'Avant 1', stage);
+  for (const stage of ['caption', 'text']) sendCaptionSegment(2, 'before-2', 'Before 2', 'Avant 2', stage);
   await waitFor(() => scheduledSegments.length >= 1);
   assert(JSON.stringify(scheduledSegments) === '[1]', 'the first sentence plays before the restart, got ' + JSON.stringify(scheduledSegments));
 
   // After the restart, then the delayed audio for sentence 2 from the old worker.
   for (const seq of [3, 4, 5]) {
     for (const stage of ['caption', 'text', 'audio']) {
-      sendFloorSegment(seq, 'after-' + seq, 'After ' + seq, 'Après ' + seq, stage);
+      sendCaptionSegment(seq, 'after-' + seq, 'After ' + seq, 'Après ' + seq, stage);
     }
   }
   await sleep(60); // fixed wait: this checks that nothing plays yet
   assert(JSON.stringify(scheduledSegments) === '[1]', 'recovered sentences wait for the delayed pre-restart audio');
-  sendFloorSegment(2, 'before-2', 'Before 2', 'Avant 2', 'audio');
+  sendCaptionSegment(2, 'before-2', 'Before 2', 'Avant 2', 'audio');
   await waitFor(() => scheduledSegments.length >= 5);
   assert(
     JSON.stringify(scheduledSegments) === '[1,2,3,4,5]',
@@ -644,8 +646,8 @@ async function run() {
   );
 
   // A late copy of already played audio must not replay or reorder speech.
-  sendFloorSegment(1, 'before-1', 'Before 1', 'Avant 1', 'audio');
-  sendFloorSegment(3, 'after-3', 'After 3', 'Après 3', 'audio');
+  sendCaptionSegment(1, 'before-1', 'Before 1', 'Avant 1', 'audio');
+  sendCaptionSegment(3, 'after-3', 'After 3', 'Après 3', 'audio');
   await sleep(60); // fixed wait: this checks that nothing is replayed
   assert(JSON.stringify(scheduledSegments) === '[1,2,3,4,5]', 'late audio from expired sentences is not replayed');
 
@@ -670,6 +672,45 @@ async function run() {
       'history row ' + (index + 1) + ' still shows "' + source + '" / "' + translation + '", got ' + JSON.stringify(row),
     );
   });
+
+  console.log('\n── Interpreter handover (#1365) ──');
+
+  choose(roomSelect, '');
+  choose(roomSelect, '2');
+  choose(languageSelect, 'http://mtx/de/whep');
+  choose(translationSelect, 'fr');
+  const boothFeed = ttsSocket();
+  const scheduledBeforeHandover = scheduledSegments.length;
+  assert(boothFeed.url.endsWith('/ws/tts/2/fr/demo-2-de'), 'the listener subscribes to booth translations');
+  useFakeTimers();
+  for (const seq of [41, 42]) {
+    for (const stage of ['caption', 'text', 'audio']) {
+      sendCaptionSegment(seq, 'outgoing-' + seq, 'Outgoing ' + seq, 'Sortant ' + seq, stage);
+    }
+    await flush();
+    runTimers(2500);
+  }
+  // A replacement transcription stream continues the stored booth counter while
+  // the listener keeps its existing sockets, language selection and history.
+  for (const seq of [43, 44]) {
+    for (const stage of ['caption', 'text', 'audio']) {
+      sendCaptionSegment(seq, 'incoming-' + seq, 'Incoming ' + seq, 'Entrant ' + seq, stage);
+    }
+    await flush();
+    runTimers(2500);
+  }
+  assert(ttsSocket() === boothFeed && translationSelect.value === 'fr', 'handover keeps the listener on the same feed and language');
+  assert(historyBox.children.length === 4, 'handover retains all four caption history rows');
+  assert(historyBox.children[0].textContent.includes('Sortant 41'), 'the incoming interpreter does not overwrite the outgoing translation');
+  assert(historyBox.children[3].textContent.includes('Entrant 44'), 'the incoming interpreter translation is rendered');
+  sendCaptionSegment(41, 'outgoing-41', 'Outgoing 41', 'Late replay', 'audio');
+  await flush();
+  assert(!historyBox.children[0].textContent.includes('Late replay'), 'consumed pre-handover frames are rejected');
+  assert(scheduledSegments.length === scheduledBeforeHandover, 'booth translations leave interpreter audio on WebRTC');
+  choose(roomSelect, '');
+  fakeTimers.clear();
+  globalThis.setTimeout = realSetTimeout;
+  globalThis.clearTimeout = realClearTimeout;
 
   console.log('\n── Empty translations (#1184) ──');
 

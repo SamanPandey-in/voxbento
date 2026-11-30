@@ -1,0 +1,23 @@
+"""Persist each booth's caption sequence across transcription restarts (#1365)."""
+
+from __future__ import annotations
+
+import sqlalchemy as sa
+
+from alembic import op
+
+revision = "051"
+down_revision = "050"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    with op.batch_alter_table("booths") as batch:
+        batch.add_column(sa.Column("caption_seq", sa.Integer(), nullable=False, server_default="0"))
+
+
+def downgrade() -> None:
+    # Recreating booths would cascade-delete transcripts with SQLite foreign keys enabled.
+    with op.batch_alter_table("booths", recreate="never") as batch:
+        batch.drop_column("caption_seq")

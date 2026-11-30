@@ -94,6 +94,7 @@ Cascade: deletes rooms + booths when event is deleted.
 | `translation_enabled` | Boolean | Default False |
 | `translation_provider` | String(50) nullable | — |
 | `translation_model` | String(100) nullable | — |
+| `caption_seq` | Integer | Durable final-caption counter, default 0 (migration 051); incremented atomically across stream restarts |
 | `created_at` | DateTime(tz) | UTC |
 
 Unique index on `(event_id, language_code)` — one booth per language per event.

@@ -17,6 +17,39 @@ from sqlalchemy import create_engine, event
 VERSIONS_DIR = Path(__file__).resolve().parent.parent / "alembic" / "versions"
 
 
+def test_booth_caption_counter_migration_preserves_history(tmp_path):
+    """Existing booths start at zero; upgrading and rolling back preserve transcript relationships."""
+    db_path = str(tmp_path / "booth-captions.db")
+    migration = _load_migration("051_booth_caption_seq.py")
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript("""
+            CREATE TABLE booths (id INTEGER PRIMARY KEY, language_code TEXT NOT NULL);
+            CREATE TABLE transcript_segments (
+                id INTEGER PRIMARY KEY, booth_id INTEGER REFERENCES booths(id) ON DELETE CASCADE, text TEXT
+            );
+            CREATE TABLE transcript_translations (
+                id INTEGER PRIMARY KEY, segment_id INTEGER REFERENCES transcript_segments(id) ON DELETE CASCADE, text TEXT
+            );
+            INSERT INTO booths VALUES (1, 'de');
+            INSERT INTO transcript_segments VALUES (1, 1, 'Guten Morgen');
+            INSERT INTO transcript_translations VALUES (1, 1, 'Good morning');
+        """)
+    _run(db_path, migration.upgrade, foreign_keys=True)
+    assert _columns(db_path, "booths")["caption_seq"][3] == 1
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT caption_seq FROM booths WHERE id = 1").fetchone() == (0,)
+        conn.execute("INSERT INTO booths (id, language_code) VALUES (2, 'fr')")
+        assert conn.execute("SELECT caption_seq FROM booths WHERE id = 2").fetchone() == (0,)
+        conn.execute("UPDATE booths SET caption_seq = 42 WHERE id = 1")
+    _run(db_path, migration.downgrade, foreign_keys=True)
+    assert "caption_seq" not in _columns(db_path, "booths")
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT id, language_code FROM booths ORDER BY id").fetchall() == [(1, "de"), (2, "fr")]
+        assert conn.execute("SELECT booth_id, text FROM transcript_segments").fetchall() == [(1, "Guten Morgen")]
+        assert conn.execute("SELECT segment_id, text FROM transcript_translations").fetchall() == [(1, "Good morning")]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
 def _load_migration(filename: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location("migration_under_test", VERSIONS_DIR / filename)
     assert spec is not None and spec.loader is not None
@@ -33,7 +66,7 @@ def _columns(db_path: str, table: str) -> dict[str, sqlite3.Row]:
         conn.close()
 
 
-def _run(db_path: str, func, statements: list[str] | None = None) -> None:
+def _run(db_path: str, func, statements: list[str] | None = None, *, foreign_keys: bool = False) -> None:
     """Run a migration function and optionally record every SQL statement it emits."""
     engine = create_engine(f"sqlite:///{db_path}")
     if statements is not None:
@@ -44,6 +77,8 @@ def _run(db_path: str, func, statements: list[str] | None = None) -> None:
         event.listen(engine, "before_cursor_execute", _record)
     try:
         with engine.connect() as sa_conn:
+            if foreign_keys:
+                sa_conn.exec_driver_sql("PRAGMA foreign_keys=ON")
             with Operations.context(MigrationContext.configure(sa_conn)):
                 func()
             sa_conn.commit()

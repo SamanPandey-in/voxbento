@@ -173,6 +173,15 @@ metadata. Translation text and TTS frames carry the same sequence and segment UU
 as their source caption, so listeners can discard late audio without mistaking new
 sentences for consumed segments.
 
+Interpreter-booth finals do the same with `DBBooth.caption_seq` (#1365), under a
+per-booth lock, so handovers, Stop/Go Live and WHIP reconnects continue the booth's
+sequence instead of restarting at 1. A DB failure delivers the original caption
+without a sequence, as on the floor. Missing/deleted booths and mismatched room
+identities drop pending finals. Aggregators without a room (e.g. the live demo)
+keep their own counter and do not access the database. Migration 051 initializes
+existing booths at zero; listeners open during the upgrade need one page reload
+because the previous worker-local positions were not stored.
+
 Sequence allocation and the original-caption broadcast share a per-room lock
 across aggregators; unrelated rooms do not wait for one another. If the DB fails,
 original captions still arrive with their UUID and no sequence, and skip storage,

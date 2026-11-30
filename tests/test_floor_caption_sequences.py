@@ -14,7 +14,7 @@ import portal.database as db
 import portal.tasks as tasks
 import portal.transcription.aggregator as aggregation
 import portal.transcription.worker as workers
-from portal.models import Event, Room, RoomTranslationLanguage
+from portal.models import BoothTranslationLanguage, DBBooth, Event, Room, RoomTranslationLanguage
 from portal.transcription.aggregator import CaptionAggregator
 from portal.transcription.providers.base import ProviderConfig
 from portal.translations.worker import TranslationWorker
@@ -59,9 +59,9 @@ def offered(monkeypatch):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("source", ["jitsi_bot", "program_ingest"])
+@pytest.mark.parametrize("source", ["jitsi_bot", "program_ingest", "booth"])
 @pytest.mark.parametrize("recovery", ["retry", "replacement"])
-async def test_recovered_floor_keeps_sequence_identity(source, recovery, monkeypatch, sequence_db):
+async def test_recovered_channel_keeps_sequence_identity(source, recovery, monkeypatch, sequence_db):
     """Real provider retries/replacement keep captions and translated PCM in one sequence."""
     async with db.get_session() as session:
         event = Event(slug="sequence-demo", display_name="Sequence demo")
@@ -70,7 +70,7 @@ async def test_recovered_floor_keeps_sequence_identity(source, recovery, monkeyp
         room = Room(
             event_id=event.id,
             display_name="Hall",
-            floor_source=source,
+            floor_source=source if source != "booth" else "jitsi_bot",
             floor_language_code="en",
             floor_translation_enabled=True,
             floor_translation_provider="local",
@@ -79,7 +79,23 @@ async def test_recovered_floor_keeps_sequence_identity(source, recovery, monkeyp
         session.add(room)
         await session.flush()
         session.add(RoomTranslationLanguage(room_id=room.id, language_code="fr", language_name="French", enabled=True))
-    booth_id = f"{event.slug}-{room.id}-floor"
+        if source == "booth":
+            booth = DBBooth(
+                event_id=event.id,
+                room_id=room.id,
+                language_code="de",
+                language_name="German",
+                translation_enabled=True,
+                translation_provider="local",
+                translation_model="test",
+            )
+            session.add(booth)
+            await session.flush()
+            session.add(
+                BoothTranslationLanguage(booth_id=booth.id, language_code="fr", language_name="French", enabled=True)
+            )
+    language_code = "de" if source == "booth" else "floor"
+    booth_id = f"{event.slug}-{room.id}-{language_code}"
     collector = FrameCollector()
     tts_manager.add(collector, room.id, "fr", booth_id)
     before_done, after_done = asyncio.Event(), asyncio.Event()
@@ -167,13 +183,13 @@ async def test_recovered_floor_keeps_sequence_identity(source, recovery, monkeyp
     async def start():
         await workers.start_transcription_worker(
             event.slug,
-            "floor",
+            language_code,
             booth_id,
             callback,
             "deepgram",
             "nova-2",
             ProviderConfig("test-dummy-key"),
-            transcription_language="en",
+            transcription_language="de" if source == "booth" else "en",
             room_id=room.id,
         )
 

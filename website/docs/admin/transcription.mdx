@@ -138,6 +138,16 @@ If the booth's saved model is no longer supported, turning captions off still sa
 
 ## Caption Logic and Finalization
 
+Interpreter handovers, Stop / Go Live, and transcription reconnects keep each
+booth's caption sequence increasing. Listeners can stay on the same language
+without losing translated captions or overwriting earlier caption history.
+If the sequence database is temporarily unavailable, original captions continue;
+transcript storage, translation, and synthesized speech resume when it recovers.
+
+When upgrading from worker-local booth counters, reload listener pages once
+after deployment. Previous in-memory positions cannot be recovered; subsequent
+transcription restarts use the stored counter.
+
 Voxbento's caption aggregator applies several rules to ensure captions are readable and delivered efficiently:
 
 - **Sentence Splitting:** For batch providers (like Local Whisper), Voxbento automatically splits transcripts into sentences based on punctuation (`.`, `?`, `!`) to deliver stable, finalized text as soon as a thought is complete.
