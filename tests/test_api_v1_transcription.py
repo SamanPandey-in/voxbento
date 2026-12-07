@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import portal.routers.api_v1 as api_v1
@@ -311,6 +312,34 @@ async def test_export_returns_empty_when_no_translations_for_target_lang(event):
     response = await api_v1.export_transcript(EVENT_SLUG, ROOM_ID, "en", target_lang="fr", db=db, token=object())
 
     assert response["segments"] == []
+
+
+@pytest.mark.anyio
+async def test_export_normalizes_target_language(real_db):
+    event = await create_event(real_db, slug=EVENT_SLUG, display_name="PyCon 2026")
+    room = await create_room(real_db, event_id=event.id, display_name="Hall A")
+    await create_booth(real_db, event_id=event.id, room_id=room.id, language_code="en", language_name="English")
+    segment = TranscriptSegment(room_id=room.id, language_code="en", text="Hello")
+    real_db.add(segment)
+    await real_db.flush()
+    real_db.add(TranscriptTranslation(segment_id=segment.id, language_code="fr", text="Bonjour"))
+    await real_db.flush()
+
+    response = await api_v1.export_transcript(EVENT_SLUG, room.id, "en", target_lang=" FR ", db=real_db, token=object())
+
+    assert response["target_lang"] == "fr"
+    assert [item["text"] for item in response["segments"]] == ["Bonjour"]
+
+
+@pytest.mark.anyio
+async def test_export_rejects_invalid_target_language(event):
+    booth = SimpleNamespace(id=10, room_id=ROOM_ID, language_code="en")
+    db = _db(_result(first=event), _result(first=booth))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await api_v1.export_transcript(EVENT_SLUG, ROOM_ID, "en", target_lang="invalid", db=db, token=object())
+
+    assert exc_info.value.status_code == 400
 
 
 @pytest.mark.anyio

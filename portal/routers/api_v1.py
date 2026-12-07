@@ -1448,7 +1448,7 @@ async def export_transcript(
     By default, exports the complete transcript without truncation. Results can be filtered by time range
     (after/start_time, before/end_time) and optionally bounded by limit with cursor/after_id continuation.
     """
-    target_lang = target_lang if isinstance(target_lang, str) else None
+    target_lang = _validate_lang(target_lang) if isinstance(target_lang, str) else None
 
     result = await db.execute(select(Event).where(Event.slug == event_slug, Event.deleted_at.is_(None)))
     event = result.scalars().first()
